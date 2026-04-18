@@ -1,0 +1,32 @@
+# Secrets
+**/.env
+**/.env.local
+android/local.properties
+
+# Node
+**/node_modules/
+**/*.log
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/.idea/
+android/*.iml
+android/**/.cxx/
+android/local.properties
+android/app/release/
+
+# IDEs
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor temp
+*.swp
+*.swo
