@@ -31,11 +31,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import android.graphics.Bitmap
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +69,21 @@ fun WoundAssessmentScreen(
   val woundState by woundViewModel.uiState.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) { woundViewModel.start() }
+
+  var lastFrameTime by remember { mutableStateOf(System.currentTimeMillis()) }
+  var framesStale by remember { mutableStateOf(false) }
+  LaunchedEffect(streamState.videoFrameCount) {
+    lastFrameTime = System.currentTimeMillis()
+    framesStale = false
+  }
+  LaunchedEffect(streamState.streamSessionState) {
+    while (true) {
+      delay(1500)
+      val age = System.currentTimeMillis() - lastFrameTime
+      framesStale =
+          streamState.streamSessionState == StreamSessionState.STREAMING && age > 4000
+    }
+  }
 
   var lastForwardedPhoto by remember { mutableStateOf<Bitmap?>(null) }
   LaunchedEffect(streamState.capturedPhoto) {
@@ -104,6 +121,8 @@ fun WoundAssessmentScreen(
         sessionId = woundState.sessionId,
         photoCount = woundState.photoCount,
         listening = woundState.lastTranscript,
+        streamState = streamState.streamSessionState,
+        framesStale = framesStale,
     )
 
     Box(
@@ -172,6 +191,23 @@ fun WoundAssessmentScreen(
         modifier = Modifier.fillMaxWidth(),
     )
 
+    val streamBroken = framesStale
+        || streamState.streamSessionState == StreamSessionState.STOPPED
+        || streamState.streamSessionState == StreamSessionState.CLOSED
+
+    if (streamBroken) {
+      Button(
+          onClick = {
+            streamViewModel.stopStream()
+            streamViewModel.startStream()
+            lastFrameTime = System.currentTimeMillis()
+            framesStale = false
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+          modifier = Modifier.fillMaxWidth().height(44.dp),
+      ) { Text("↻  Reconnect glasses") }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth().height(56.dp).navigationBarsPadding(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -207,13 +243,19 @@ fun WoundAssessmentScreen(
 }
 
 @Composable
-private fun HeaderRow(sessionId: String?, photoCount: Int, listening: String?) {
+private fun HeaderRow(
+    sessionId: String?,
+    photoCount: Int,
+    listening: String?,
+    streamState: StreamSessionState,
+    framesStale: Boolean,
+) {
   Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically,
   ) {
-    Column {
+    Column(modifier = Modifier.weight(1f)) {
       Text("Wound Assessment", fontWeight = FontWeight.Bold, fontSize = 18.sp)
       Text(
           sessionId?.let { "Session ${it.take(8)} · $photoCount photos" } ?: "Starting…",
@@ -221,18 +263,47 @@ private fun HeaderRow(sessionId: String?, photoCount: Int, listening: String?) {
           fontSize = 12.sp,
       )
     }
-    listening?.let {
-      Box(
-          modifier = Modifier.clip(RoundedCornerShape(999.dp))
-              .background(Color(0xFF10B981))
-              .padding(horizontal = 10.dp, vertical = 4.dp),
-      ) {
-        Text(
-            "heard: \"${it.take(32)}${if (it.length > 32) "…" else ""}\"",
-            color = Color.White,
-            fontSize = 11.sp,
-        )
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      StreamStatusPill(streamState = streamState, framesStale = framesStale)
+      listening?.let {
+        Box(
+            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF065F46))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+          Text(
+              "heard: \"${it.take(28)}${if (it.length > 28) "…" else ""}\"",
+              color = Color.White,
+              fontSize = 10.sp,
+          )
+        }
       }
     }
+  }
+}
+
+@Composable
+private fun StreamStatusPill(streamState: StreamSessionState, framesStale: Boolean) {
+  val (label, bg, fg) = when {
+    streamState == StreamSessionState.STARTING -> Triple("Connecting…", Color(0xFFFEF3C7), Color(0xFF92400E))
+    streamState == StreamSessionState.STARTED -> Triple("Handshake…", Color(0xFFFEF3C7), Color(0xFF92400E))
+    streamState == StreamSessionState.STREAMING && framesStale ->
+        Triple("⚠ No video", Color(0xFFFEE2E2), Color(0xFF991B1B))
+    streamState == StreamSessionState.STREAMING ->
+        Triple("● Streaming", Color(0xFFDCFCE7), Color(0xFF14532D))
+    streamState == StreamSessionState.STOPPING -> Triple("Stopping…", Color(0xFFE5E7EB), Color(0xFF374151))
+    streamState == StreamSessionState.STOPPED -> Triple("Stopped", Color(0xFFE5E7EB), Color(0xFF374151))
+    streamState == StreamSessionState.CLOSED -> Triple("Disconnected", Color(0xFFFEE2E2), Color(0xFF991B1B))
+    else -> Triple("Idle", Color(0xFFE5E7EB), Color(0xFF374151))
+  }
+  Box(
+      modifier = Modifier.clip(RoundedCornerShape(999.dp))
+          .background(bg)
+          .padding(horizontal = 8.dp, vertical = 3.dp),
+  ) {
+    Text(label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Medium)
   }
 }

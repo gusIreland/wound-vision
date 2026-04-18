@@ -29,10 +29,10 @@ android {
     vectorDrawables { useSupportLibrary = true }
 
     // Meta Wearables Device Access Toolkit Setup
-    // Without Developer Mode, these values need to be set with credentials from the app registered
-    // in Wearables Developer Center
-    manifestPlaceholders["mwdat_application_id"] = ""
-    manifestPlaceholders["mwdat_client_token"] = ""
+    // Developer Mode uses "0" — requires Developer Mode enabled in Meta AI app settings.
+    // For production: put real APPLICATION_ID + CLIENT_TOKEN from Wearables Developer Center.
+    manifestPlaceholders["mwdat_application_id"] = "0"
+    manifestPlaceholders["mwdat_client_token"] = "0"
   }
 
   buildTypes {
