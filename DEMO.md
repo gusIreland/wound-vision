@@ -9,6 +9,33 @@ One-shot run for the hackathon demo. 90 seconds on stage, 2 min with Q&A.
 - Moulage: wound photo printed on matte paper, taped to foam "wound" on a mannequin's sacral area. Ruler available on tray.
 - App open to Home → tap **Start Assessment**.
 
+## Preflight (run in this order, every time)
+
+> The phone talks to the backend via `localhost:8787` through `adb reverse`. That mapping is **cleared on unplug, adb server restart, or phone reboot** — if chart note / voice goes dead mid-demo this is the first thing to check.
+
+```bash
+# 1. Start backend (tsx watch picks up changes)
+cd backend && npm run dev
+# verify:
+curl -s http://localhost:8787/health     # → {"ok":true,...}
+
+# 2. Plug in phone, confirm adb sees it
+adb devices                              # should list the phone as "device"
+
+# 3. Open the USB tunnel (REQUIRED — do this after every re-plug)
+adb reverse tcp:8787 tcp:8787
+adb reverse --list                       # should show: UsbFfs tcp:8787 tcp:8787
+
+# 4. Open viewer on laptop (for the big screen)
+open http://localhost:8787
+
+# 5. Launch the app on the phone, tap Start Assessment
+# 6. Optional sanity: tail the voice/chart logs
+adb -s <phone-serial> logcat -s VoiceController:V WoundViewModel:V
+```
+
+If voice doesn't fire after tapping Start, check logcat for `start failed` with `ConnectException localhost:8787` — that's the adb-reverse-is-gone signature. Re-run step 3.
+
 ## Cast
 
 - **Nurse** (on stage) — wears glasses, narrates.

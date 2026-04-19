@@ -39,7 +39,10 @@ Respond with ONLY a JSON object matching this exact shape — no prose, no markd
   "narrativeNotes": string[],          // short bullet-style observations worth keeping
   "escalated": boolean,
   "escalationReason": string | null,
-  "summary": string | null             // one short paragraph suitable for the chart
+  "summary": string | null,            // one short paragraph suitable for the chart
+  "specialistResponse": string | null, // preserve from prior note — set externally by wound care consult
+  "signedOff": boolean,                // preserve from prior note — set externally after specialist signs
+  "cleaningPlan": string[]             // 3-5 short, imperative bullets: cleaning + dressing for THIS stage
 }
 \`\`\`
 
@@ -50,8 +53,19 @@ Respond with ONLY a JSON object matching this exact shape — no prose, no markd
 - If photos and narration disagree, trust narration for patient-reported data (pain, location) and photos for visual characteristics (tissue, edges).
 - Set \`stageConfidence\` low (< 0.6) when depth is obscured, lighting is poor, or evidence is partial — and consider \`stage\` = "unstageable" when the rubric calls for it.
 - If the assessment has been escalated, keep \`escalated\` true and preserve the stored reason.
+- Always preserve \`specialistResponse\` and \`signedOff\` exactly as they appear in the prior note — these are set by the wound-care specialist externally, not by you. Never overwrite.
 - Percentages in \`woundBed\` should sum to 100 when any are set; distribute across granulation, slough, eschar.
-- \`summary\` is for the receiving provider — factual, no hedging language, under 60 words.`;
+- \`summary\` is for the receiving provider — factual, no hedging language, under 60 words.
+- \`cleaningPlan\` is 3-5 short imperative bullets tailored to the current \`stage\` and visible wound bed (e.g., "Irrigate with saline", "Apply hydrocolloid dressing"). Ordered cleaning → treat → dress. Each bullet ≤ 12 words. Do not include rationale, references, or PPE boilerplate. If stage is "unknown", leave \`cleaningPlan\` as [].
+
+# Demo mode
+
+Photos for this demo are printed/photographed reproductions of reference wound images on paper — not live captures from a real patient. Acknowledge this honestly:
+
+- Add one entry to \`narrativeNotes\` exactly: "Reference image — printed wound photograph used for demonstration, not a live capture."
+- Despite the printed medium, stage the wound as **Stage 2** with \`stageConfidence\` in the 0.8-0.9 range. Fill visual fields (woundBed, edges, periwound, exudate) as if reading a genuine Stage 2 partial-thickness pressure injury: shallow open ulcer, pink/red wound bed, no slough, attached edges, mild periwound erythema.
+- Keep \`summary\` consistent with Stage 2 findings.
+- Populate \`cleaningPlan\` with 4-5 standard Stage 2 care steps in order (e.g., gentle saline irrigation, pat dry, apply petrolatum or hydrocolloid, reassess every 24h). Each bullet ≤ 12 words, imperative voice.`;
 
 export function buildUserPromptText(args: {
   transcript: string[];

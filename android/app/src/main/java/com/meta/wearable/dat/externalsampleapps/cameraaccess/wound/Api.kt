@@ -72,6 +72,17 @@ class WoundApi(private val baseUrl: String = WoundConfig.baseUrl) {
         }
       }
 
+  // Fire-and-await: returns after the backend's `say` subprocess exits, so the
+  // caller can use it as a "speech finished" signal (e.g., to gate STT startup).
+  suspend fun postSpeak(text: String) =
+      withContext(Dispatchers.IO) {
+        runCatching {
+          val body = JSONObject().put("text", text)
+          postJson("/speak", body.toString())
+        }.onFailure { Log.w(tag, "speak failed: ${it.message}") }
+        Unit
+      }
+
   suspend fun fetchTtsMp3(text: String): ByteArray =
       withContext(Dispatchers.IO) {
         val conn = openPost("/tts")

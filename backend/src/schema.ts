@@ -52,6 +52,11 @@ export const ChartNoteSchema = z.object({
   escalated: z.boolean(),
   escalationReason: z.string().nullable(),
   summary: z.string().nullable(),
+  specialistResponse: z.string().nullable(),
+  signedOff: z.boolean(),
+  // Stage-appropriate cleaning and dressing recommendations. 3-5 short
+  // bullets, ordered by action sequence (clean → treat → dress).
+  cleaningPlan: z.array(z.string()).default([]),
 });
 
 export type ChartNote = z.infer<typeof ChartNoteSchema>;
@@ -71,4 +76,7 @@ export const EMPTY_CHART_NOTE: ChartNote = {
   escalated: false,
   escalationReason: null,
   summary: null,
+  specialistResponse: null,
+  signedOff: false,
+  cleaningPlan: [],
 };

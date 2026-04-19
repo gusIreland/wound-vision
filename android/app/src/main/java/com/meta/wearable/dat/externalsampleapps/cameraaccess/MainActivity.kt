@@ -23,6 +23,7 @@ import android.Manifest.permission.CAMERA
 import android.Manifest.permission.INTERNET
 import android.Manifest.permission.RECORD_AUDIO
 import android.os.Bundle
+import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -82,6 +83,11 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    // Warm up the speech recognition service early. First createSpeechRecognizer()
+    // binds to the recognition service (1-2s), during which spoken words are
+    // dropped. Creating + destroying a throwaway instance here forces Android to
+    // keep the service warm for the real recognizer on the assessment screen.
+    runCatching { SpeechRecognizer.createSpeechRecognizer(this)?.destroy() }
     setContent {
       CameraAccessScaffold(
           viewModel = viewModel,

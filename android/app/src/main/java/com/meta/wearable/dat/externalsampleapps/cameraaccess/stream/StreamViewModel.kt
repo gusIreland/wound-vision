@@ -47,12 +47,19 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 @SuppressLint("AutoCloseableUse")
 class StreamViewModel(
@@ -64,6 +71,16 @@ class StreamViewModel(
     private const val TAG = "CameraAccess:StreamViewModel"
     private val INITIAL_STATE = StreamUiState()
     private val SESSION_TERMINAL_STATES = setOf(StreamSessionState.CLOSED)
+
+    // Process-scoped so teardown can complete after the VM is cleared or the
+    // screen leaves composition. The BT Classic link needs several seconds to
+    // propagate stream.stop() + session.stop() to the glasses on a sniffy link;
+    // timing out (as the original 1.5s runBlocking did) leaves the encoder
+    // state live in firmware and eventually blocks new video sessions, only
+    // recoverable via factory reset.
+    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val teardownMutex = Mutex()
+    private var pendingTeardown: Job? = null
   }
 
   private val deviceSelector: DeviceSelector = wearablesViewModel.deviceSelector
@@ -82,39 +99,54 @@ class StreamViewModel(
   private var presentationQueue: PresentationQueue? = null
 
   fun startStream() {
-    videoJob?.cancel()
-    stateJob?.cancel()
-    errorJob?.cancel()
-    sessionStateJob?.cancel()
-    presentationQueue?.stop()
-    presentationQueue = null
+    viewModelScope.launch {
+      // Wait for any in-flight teardown to finish cleanly before allocating a
+      // new session. Stacking a fresh session on top of a still-draining one
+      // confuses the glasses firmware and is what the accumulation-to-dead
+      // pattern looks like on the BT side.
+      pendingTeardown?.let { job ->
+        if (job.isActive) {
+          Log.d(TAG, "startStream: waiting for prior teardown to complete")
+          job.join()
+          Log.d(TAG, "startStream: prior teardown complete, proceeding")
+        }
+      }
+      pendingTeardown = null
 
-    // Initialize presentation queue - frames are presented based on timestamp, not arrival time
-    // Uses IntArray pooling for efficiency - cheaper than Bitmap.copy()
-    val queue =
-        PresentationQueue(
-            bufferDelayMs = 100L,
-            maxQueueSize = 15,
-            onFrameReady = { frame ->
-              // This is called from the presentation thread at regular intervals
-              // when a frame's presentation time has arrived
-              _uiState.update {
-                it.copy(videoFrame = frame.bitmap, videoFrameCount = it.videoFrameCount + 1)
-              }
-            },
-        )
-    presentationQueue = queue
-    queue.start()
-    if (session == null) {
-      Wearables.createSession(deviceSelector)
-          .onSuccess { createdSession ->
-            session = createdSession
-            session?.start()
-          }
-          .onFailure { error, _ -> Log.e(TAG, "Failed to create session: ${error.description}") }
-      if (session == null) return
+      videoJob?.cancel()
+      stateJob?.cancel()
+      errorJob?.cancel()
+      sessionStateJob?.cancel()
+      presentationQueue?.stop()
+      presentationQueue = null
+
+      // Initialize presentation queue - frames are presented based on timestamp, not arrival time
+      // Uses IntArray pooling for efficiency - cheaper than Bitmap.copy()
+      val queue =
+          PresentationQueue(
+              bufferDelayMs = 100L,
+              maxQueueSize = 15,
+              onFrameReady = { frame ->
+                // This is called from the presentation thread at regular intervals
+                // when a frame's presentation time has arrived
+                _uiState.update {
+                  it.copy(videoFrame = frame.bitmap, videoFrameCount = it.videoFrameCount + 1)
+                }
+              },
+          )
+      presentationQueue = queue
+      queue.start()
+      if (session == null) {
+        Wearables.createSession(deviceSelector)
+            .onSuccess { createdSession ->
+              session = createdSession
+              session?.start()
+            }
+            .onFailure { error, _ -> Log.e(TAG, "Failed to create session: ${error.description}") }
+        if (session == null) return@launch
+      }
+      startStreamInternal()
     }
-    startStreamInternal()
   }
 
   private fun startStreamInternal() {
@@ -129,7 +161,7 @@ class StreamViewModel(
               stream?.stop()
               stream = null
               session
-                  ?.addStream(StreamConfiguration(videoQuality = VideoQuality.MEDIUM, 24))
+                  ?.addStream(StreamConfiguration(videoQuality = VideoQuality.LOW, 15))
                   ?.onSuccess { addedStream ->
                     stream = addedStream
                     videoJob =
@@ -148,9 +180,8 @@ class StreamViewModel(
                             val wasActive = prevState !in SESSION_TERMINAL_STATES
                             val isTerminated = currentState in SESSION_TERMINAL_STATES
                             if (wasActive && isTerminated) {
-                              Log.d(TAG, "Terminal state reached, navigating back")
+                              Log.d(TAG, "Terminal state — tearing down session, staying on screen for reconnect")
                               stopStream()
-                              wearablesViewModel.navigateToDeviceSelection()
                             }
                           }
                         }
@@ -164,10 +195,9 @@ class StreamViewModel(
                             if (error == StreamError.HINGE_CLOSED) {
                               Log.d(
                                   TAG,
-                                  "HINGE_CLOSED detected, stopping stream and navigating back",
+                                  "HINGE_CLOSED — stopping stream, staying on screen for reconnect",
                               )
                               stopStream()
-                              wearablesViewModel.navigateToDeviceSelection()
                             }
                           }
                         }
@@ -182,51 +212,84 @@ class StreamViewModel(
   }
 
   fun stopStream() {
-    videoJob?.cancel()
-    videoJob = null
-    stateJob?.cancel()
-    stateJob = null
-    errorJob?.cancel()
-    errorJob = null
-    sessionStateJob?.cancel()
-    sessionStateJob = null
-    presentationQueue?.stop()
-    presentationQueue = null
-    _uiState.update { INITIAL_STATE }
-    stream?.stop()
-    stream = null
-    session?.stop()
-    session = null
-  }
+    // Snapshot refs, then release them immediately so UI reflects clean state and
+    // the next startStream() doesn't see half-dead state. Teardown continues on a
+    // process-scoped coroutine below.
+    val localStream = stream; stream = null
+    val localSession = session; session = null
 
-  fun capturePhoto() {
-    if (uiState.value.isCapturing) {
-      Log.d(TAG, "Photo capture already in progress, ignoring request")
+    videoJob?.cancel(); videoJob = null
+    stateJob?.cancel(); stateJob = null
+    errorJob?.cancel(); errorJob = null
+    sessionStateJob?.cancel(); sessionStateJob = null
+    presentationQueue?.stop(); presentationQueue = null
+    _uiState.update { INITIAL_STATE }
+
+    if (localStream == null && localSession == null) {
+      Log.d(TAG, "stopStream: no active stream/session, nothing to tear down")
       return
     }
 
-    if (uiState.value.streamSessionState == StreamSessionState.STREAMING) {
-      Log.d(TAG, "Starting photo capture")
-      _uiState.update { it.copy(isCapturing = true) }
+    // Teardown runs on the companion-level process scope (survives VM clear) with
+    // generous timeouts. The mutex serializes against concurrent teardowns and any
+    // pending startStream that's waiting on pendingTeardown. Timeouts are wall-clock
+    // per stage — enough for a slow BT Classic link to actually drain.
+    pendingTeardown = teardownScope.launch {
+      teardownMutex.withLock {
+        Log.d(TAG, "teardown: stopping stream")
+        withTimeoutOrNull(6000) {
+          runCatching { localStream?.stop() }
+          localStream?.state?.first { it in SESSION_TERMINAL_STATES }
+        } ?: Log.w(TAG, "teardown: stream.stop() timed out — glasses may retain stream state")
 
-      viewModelScope.launch {
-        stream
-            ?.capturePhoto()
-            ?.onSuccess { photoData ->
-              Log.d(TAG, "Photo capture successful")
-              handlePhotoData(photoData)
-              _uiState.update { it.copy(isCapturing = false) }
-            }
-            ?.onFailure { error, _ ->
-              Log.e(TAG, "Photo capture failed: ${error.description}")
-              _uiState.update { it.copy(isCapturing = false) }
-            }
+        Log.d(TAG, "teardown: stopping session")
+        withTimeoutOrNull(6000) {
+          runCatching { localSession?.stop() }
+          localSession?.state?.first { it == DeviceSessionState.STOPPED }
+        } ?: Log.w(TAG, "teardown: session.stop() timed out — glasses may retain session state")
+
+        Log.d(TAG, "teardown: complete")
       }
-    } else {
-      Log.w(
-          TAG,
-          "Cannot capture photo: stream not active (state=${uiState.value.streamSessionState})",
-      )
+    }
+  }
+
+  // Tracks the most recent in-flight capture so a fresh request can supersede
+  // it. Previously we gated on uiState.isCapturing and returned early — which
+  // silently swallowed every subsequent request if a prior capture's SDK
+  // callback never fired (BT hang, hinge blip, etc) and isCapturing stayed
+  // true forever.
+  private var captureJob: Job? = null
+  private val captureTimeoutMs = 5_000L
+
+  fun capturePhoto() {
+    val currentStream = stream
+    val state = uiState.value.streamSessionState
+    if (currentStream == null || state == StreamSessionState.CLOSED) {
+      Log.w(TAG, "Cannot capture photo: stream not active (state=$state, stream=$currentStream)")
+      return
+    }
+    // Cancel any prior in-flight capture so its stale callback can't clobber
+    // the new capture's state, and we don't stack multiple SDK calls.
+    captureJob?.cancel()
+    Log.d(TAG, "Starting photo capture (stream state=$state, superseding=${captureJob != null})")
+    _uiState.update { it.copy(isCapturing = true) }
+
+    captureJob = viewModelScope.launch {
+      val result = withTimeoutOrNull(captureTimeoutMs) { currentStream.capturePhoto() }
+      if (result == null) {
+        Log.w(TAG, "Photo capture timed out after ${captureTimeoutMs}ms — clearing isCapturing")
+        _uiState.update { it.copy(isCapturing = false) }
+        return@launch
+      }
+      result
+          .onSuccess { photoData ->
+            Log.d(TAG, "Photo capture successful")
+            handlePhotoData(photoData)
+          }
+          .onFailure { error, _ ->
+            Log.e(TAG, "Photo capture failed: ${error.description}")
+          }
+      _uiState.update { it.copy(isCapturing = false) }
     }
   }
 
@@ -379,8 +442,6 @@ class StreamViewModel(
   override fun onCleared() {
     super.onCleared()
     stopStream()
-    session?.stop()
-    session = null
   }
 
   class Factory(

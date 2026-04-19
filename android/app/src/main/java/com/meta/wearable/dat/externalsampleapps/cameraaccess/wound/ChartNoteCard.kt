@@ -1,5 +1,11 @@
 package com.meta.wearable.dat.externalsampleapps.cameraaccess.wound
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,113 +20,81 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextAlign
 
-private val Bg = Color(0xFFF4F3EF)
 private val CardBg = Color.White
-private val SectionHeadBg = Color(0xFFF7F6F2)
 private val HairLine = Color(0x1F000000)
-private val FieldHairLine = Color(0x12000000)
-private val LabelGray = Color(0xFF6B6B68)
-private val HintGray = Color(0xFF9A9A96)
-private val BlueAccent = Color(0xFF185FA5)
-private val BlueAccentBg = Color(0xFFE6F1FB)
-private val GreenBadgeBg = Color(0xFFEAF3DE)
-private val GreenBadgeFg = Color(0xFF3B6D11)
-private val Required = Color(0xFFC0392B)
+private val Muted = Color(0xFF6B6B68)
+private val MutedSoft = Color(0xFF9A9A96)
+private val Ink = Color(0xFF1A1A18)
+
+// Mocked patient header for demo realism — real deployment would pull from EHR context.
+private const val MOCK_PATIENT = "Homer Simpson"
+private const val MOCK_ROOM = "Rm 214"
+private const val MOCK_MRN = "MRN 10482"
 
 @Composable
-fun ChartNoteCard(note: ChartNote, modifier: Modifier = Modifier) {
+fun ChartNoteCard(
+    note: ChartNote,
+    isThinking: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+  // Subtle breathing opacity on the live chart card while the agent is running.
+  // Soft enough to not distract on a demo screen, clear enough that the viewer
+  // knows the current values may be in-flight.
+  val transition = rememberInfiniteTransition(label = "chartThink")
+  val chartAlpha by transition.animateFloat(
+      initialValue = if (isThinking) 0.62f else 1f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+          animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+      ),
+      label = "chartAlpha",
+  )
   val scroll = rememberScrollState()
   Column(
       modifier = modifier.fillMaxSize().verticalScroll(scroll),
       verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    EmrHeader()
+    PatientHeader()
 
-    SectionCard(num = 1, label = "Wound identification") {
-      FieldRow("Wound type", "Pressure injury", required = true)
-      FieldRow("Anatomical location", note.location, required = true)
-      FieldRow(
-          "Pressure injury stage",
-          stageText(note.stage),
-          hint = note.stageConfidence?.let { "Confidence ${(it * 100).toInt()}% · Per NPIAP 2019" }
-              ?: "Per NPIAP 2019 staging system",
-      )
-      FieldRow("Wound onset", "Present on admission (POA)", required = true)
+    Card {
+      Column(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)
+              .graphicsLayer(alpha = if (isThinking) chartAlpha else 1f),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        StageBadge(stage = note.stage, confidence = note.stageConfidence, isThinking = isThinking)
+        FactsRow(note = note)
+        Summary(note = note, isThinking = isThinking)
+      }
     }
 
-    SectionCard(num = 2, label = "Wound measurements") {
-      FieldRow(
-          "Dimensions (cm)",
-          dimensionsText(note.dimensions),
-          hint = "Clock method: head = 12, feet = 6",
-          required = true,
-      )
-    }
-
-    SectionCard(num = 3, label = "Wound bed tissue") {
-      FieldRow(
-          "Tissue composition",
-          woundBedText(note.woundBed),
-          required = true,
-      )
-    }
-
-    SectionCard(num = 4, label = "Exudate") {
-      FieldRow("Exudate amount", note.exudate.amount?.replaceFirstChar { it.uppercase() }, required = true)
-      FieldRow("Exudate type", note.exudate.type?.replaceFirstChar { it.uppercase() })
-      FieldRow(
-          "Wound odor",
-          note.odor?.let { if (it) "Present" else "None" },
-          hint = "Assess after cleaning",
-      )
-    }
-
-    SectionCard(num = 5, label = "Wound edges & periwound skin") {
-      FieldRow("Wound edges", note.edges, required = true)
-      FieldRow("Periwound skin", note.periwound, required = true)
-    }
-
-    SectionCard(num = 7, label = "Wound-related pain") {
-      FieldRow(
-          "Pain at wound site",
-          note.painScore?.let { "$it / 10" },
-      )
-    }
-
-    if (note.narrativeNotes.isNotEmpty() || note.summary != null) {
-      SectionCard(num = 9, label = "Clinical notes") {
-        if (note.narrativeNotes.isNotEmpty()) {
-          Column(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Label("Narrative observations")
-            for (n in note.narrativeNotes) {
-              androidx.compose.material3.Text("• $n", fontSize = 13.sp)
+    if (note.narrativeNotes.isNotEmpty()) {
+      Card {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text("CAPTURED", fontSize = 10.sp, color = Muted, fontWeight = FontWeight.SemiBold)
+          for (n in note.narrativeNotes.take(5)) {
+            Row(verticalAlignment = Alignment.Top) {
+              Text("• ", color = Muted, fontSize = 14.sp)
+              Text(n, fontSize = 14.sp, color = Ink)
             }
-          }
-        }
-        note.summary?.let {
-          if (note.narrativeNotes.isNotEmpty()) Divider()
-          Column(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Label("Summary for receiving provider")
-            androidx.compose.material3.Text(it, fontSize = 13.sp)
           }
         }
       }
@@ -133,8 +107,8 @@ fun ChartNoteCard(note: ChartNote, modifier: Modifier = Modifier) {
               .background(Color(0xFFFEE2E2))
               .padding(12.dp),
       ) {
-        androidx.compose.material3.Text(
-            "Escalated to wound care — ${note.escalationReason ?: "reason pending"}",
+        Text(
+            "Consult requested — ${note.escalationReason ?: "reason pending"}",
             color = Color(0xFF991B1B),
             fontWeight = FontWeight.SemiBold,
             fontSize = 13.sp,
@@ -147,153 +121,187 @@ fun ChartNoteCard(note: ChartNote, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EmrHeader() {
+private fun Card(content: @Composable () -> Unit) {
+  Box(
+      modifier = Modifier.fillMaxWidth()
+          .clip(RoundedCornerShape(12.dp))
+          .background(CardBg)
+          .border(0.5.dp, HairLine, RoundedCornerShape(12.dp)),
+  ) { content() }
+}
+
+@Composable
+private fun PatientHeader() {
   Row(
       modifier = Modifier.fillMaxWidth()
-          .clip(RoundedCornerShape(10.dp))
+          .clip(RoundedCornerShape(12.dp))
           .background(CardBg)
-          .border(0.5.dp, HairLine, RoundedCornerShape(10.dp))
-          .padding(horizontal = 14.dp, vertical = 12.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
+          .border(0.5.dp, HairLine, RoundedCornerShape(12.dp))
+          .padding(horizontal = 14.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
   ) {
     Column {
-      androidx.compose.material3.Text("Wound Care Assessment", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-      androidx.compose.material3.Text(
-          "Flowsheet • Skin & Wound • Nursing Documentation",
-          fontSize = 11.sp,
-          color = LabelGray,
-      )
+      Text(MOCK_PATIENT, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+      Text("$MOCK_ROOM · $MOCK_MRN", fontSize = 11.sp, color = Muted)
     }
     Box(
         modifier = Modifier.clip(RoundedCornerShape(999.dp))
-            .background(GreenBadgeBg)
+            .background(Color(0xFFEAF3DE))
             .padding(horizontal = 10.dp, vertical = 3.dp),
     ) {
-      androidx.compose.material3.Text(
-          "In Progress",
-          color = GreenBadgeFg,
-          fontSize = 10.sp,
-          fontWeight = FontWeight.Medium,
-      )
+      Text("Wound assessment", color = Color(0xFF3B6D11), fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
   }
 }
 
 @Composable
-private fun SectionCard(
-    num: Int,
-    label: String,
-    content: @Composable () -> Unit,
-) {
-  Column(
-      modifier = Modifier.fillMaxWidth()
-          .clip(RoundedCornerShape(10.dp))
-          .background(CardBg)
-          .border(0.5.dp, HairLine, RoundedCornerShape(10.dp)),
-  ) {
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .background(SectionHeadBg)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+private fun StageBadge(stage: WoundStage, confidence: Double?, isThinking: Boolean = false) {
+  val (bg, fg, label) = when (stage) {
+    WoundStage.S1 -> Triple(Color(0xFFFEF3C7), Color(0xFF92400E), "Stage 1")
+    WoundStage.S2 -> Triple(Color(0xFFFED7AA), Color(0xFF9A3412), "Stage 2")
+    WoundStage.S3 -> Triple(Color(0xFFFCA5A5), Color(0xFF7F1D1D), "Stage 3")
+    WoundStage.S4 -> Triple(Color(0xFFDC2626), Color.White, "Stage 4")
+    WoundStage.UNSTAGEABLE -> Triple(Color(0xFFE5E7EB), Color(0xFF1F2937), "Unstageable")
+    WoundStage.DTI -> Triple(Color(0xFFDDD6FE), Color(0xFF5B21B6), "Deep Tissue Injury")
+    WoundStage.UNKNOWN -> Triple(Color(0xFFF3F4F6), Color(0xFF6B7280), "Listening…")
+  }
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
     ) {
-      Box(
-          modifier = Modifier.size(20.dp).clip(CircleShape).background(BlueAccentBg),
-          contentAlignment = Alignment.Center,
-      ) {
-        androidx.compose.material3.Text(
-            "$num",
-            color = BlueAccent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
+      Text(label, color = fg, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+    if (isThinking) {
+      Spacer(Modifier.width(8.dp))
+      ThinkingDots()
+    } else {
+      confidence?.let {
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "${(it * 100).toInt()}% confidence",
+            fontSize = 12.sp,
+            color = Muted,
         )
       }
-      androidx.compose.material3.Text(
-          label.uppercase(),
-          color = LabelGray,
-          fontSize = 10.sp,
-          fontWeight = FontWeight.Medium,
+    }
+  }
+}
+
+@Composable
+private fun ThinkingDots() {
+  val transition = rememberInfiniteTransition(label = "thinkDots")
+  val d1 by transition.animateFloat(
+      initialValue = 0.3f, targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+          animation = tween(600, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+      ),
+      label = "d1",
+  )
+  val d2 by transition.animateFloat(
+      initialValue = 0.3f, targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+          animation = tween(600, delayMillis = 200, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+      ),
+      label = "d2",
+  )
+  val d3 by transition.animateFloat(
+      initialValue = 0.3f, targetValue = 1f,
+      animationSpec = infiniteRepeatable(
+          animation = tween(600, delayMillis = 400, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+      ),
+      label = "d3",
+  )
+  Row(
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+  ) {
+    for (alpha in listOf(d1, d2, d3)) {
+      Box(
+          modifier = Modifier.size(5.dp)
+              .graphicsLayer(alpha = alpha)
+              .clip(RoundedCornerShape(999.dp))
+              .background(Color(0xFF1D4ED8)),
       )
     }
-    content()
   }
 }
 
 @Composable
-private fun FieldRow(
-    label: String,
-    value: String?,
-    hint: String? = null,
-    required: Boolean = false,
-) {
-  Column(
-      modifier = Modifier.fillMaxWidth()
-          .border(width = 0.5.dp, color = FieldHairLine, shape = RoundedCornerShape(0.dp))
-          .padding(horizontal = 14.dp, vertical = 9.dp),
-      verticalArrangement = Arrangement.spacedBy(3.dp),
+private fun FactsRow(note: ChartNote) {
+  val parts = buildList {
+    note.location?.let { add("Sacral" to it.replaceFirstChar(Char::uppercase)) }
+        ?: add("Location" to "—")
+    add("Size" to (dimensionsText(note.dimensions) ?: "—"))
+    add("Exudate" to exudateText(note.exudate) ?: "—")
+  }
+  Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      androidx.compose.material3.Text(label, fontSize = 12.sp, color = LabelGray)
-      if (required) {
-        Spacer(Modifier.width(4.dp))
-        androidx.compose.material3.Text("*", color = Required, fontSize = 11.sp)
-      }
-    }
-    androidx.compose.material3.Text(
-        value ?: "—",
-        fontSize = 14.sp,
-        color = if (value == null) HintGray else Color(0xFF1A1A18),
-    )
-    hint?.let {
-      androidx.compose.material3.Text(it, fontSize = 10.sp, color = HintGray)
-    }
+    Fact("Location", note.location?.replaceFirstChar(Char::uppercase), Modifier.weight(1f))
+    Fact("Size", dimensionsText(note.dimensions), Modifier.weight(1f))
+    Fact("Exudate", exudateText(note.exudate), Modifier.weight(1f))
   }
 }
 
 @Composable
-private fun Label(text: String) {
-  androidx.compose.material3.Text(
-      text,
-      fontSize = 11.sp,
-      color = LabelGray,
-      fontWeight = FontWeight.Medium,
-  )
+private fun Fact(label: String, value: String?, modifier: Modifier = Modifier) {
+  Column(modifier = modifier) {
+    Text(label.uppercase(), fontSize = 9.sp, color = MutedSoft, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(2.dp))
+    Text(
+        value ?: "—",
+        fontSize = 13.sp,
+        color = if (value == null) MutedSoft else Ink,
+        fontWeight = FontWeight.Medium,
+    )
+  }
 }
 
 @Composable
-private fun Divider() {
-  Box(modifier = Modifier.fillMaxWidth().height(0.5.dp).background(FieldHairLine))
-}
-
-private fun stageText(stage: WoundStage): String? = when (stage) {
-  WoundStage.S1 -> "Stage 1 — non-blanchable erythema, intact skin"
-  WoundStage.S2 -> "Stage 2 — partial thickness skin loss"
-  WoundStage.S3 -> "Stage 3 — full thickness skin loss"
-  WoundStage.S4 -> "Stage 4 — full thickness, exposed muscle/bone/tendon"
-  WoundStage.UNSTAGEABLE -> "Unstageable — obscured by slough or eschar"
-  WoundStage.DTI -> "Deep tissue pressure injury (DTPI)"
-  WoundStage.UNKNOWN -> null
+private fun Summary(note: ChartNote, isThinking: Boolean = false) {
+  val text = when {
+    isThinking && note.summary == null -> "Analyzing assessment…"
+    note.summary != null -> note.summary
+    else -> "Listening… keep describing what you see and the note will update."
+  }
+  Column {
+    Text("NOTE", fontSize = 9.sp, color = MutedSoft, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(2.dp))
+    Text(
+        text,
+        fontSize = 14.sp,
+        color = if (note.summary == null) MutedSoft else Ink,
+        lineHeight = 20.sp,
+    )
+  }
 }
 
 private fun dimensionsText(d: Dimensions): String? {
   val parts = listOfNotNull(
-      d.lengthCm?.let { "${fmt(it)} L" },
-      d.widthCm?.let { "${fmt(it)} W" },
-      d.depthCm?.let { "${fmt(it)} D" },
+      d.lengthCm?.let { fmt(it) },
+      d.widthCm?.let { fmt(it) },
+      d.depthCm?.let { fmt(it) },
   )
-  if (parts.isEmpty()) return null
-  return parts.joinToString("  ×  ") + " cm"
+  if (parts.size < 2) return null
+  return parts.joinToString(" × ") + " cm"
 }
 
-private fun woundBedText(b: WoundBed): String? {
-  val parts = listOfNotNull(
-      b.granulationPct?.let { "Granulation $it%" },
-      b.sloughPct?.let { "Slough $it%" },
-      b.escharPct?.let { "Eschar $it%" },
-  )
-  return if (parts.isEmpty()) null else parts.joinToString(" · ")
+private fun exudateText(e: Exudate): String? {
+  val amount = e.amount?.replaceFirstChar(Char::uppercase)
+  val type = e.type
+  return when {
+    amount != null && type != null -> "$amount $type"
+    amount != null -> amount
+    type != null -> type.replaceFirstChar(Char::uppercase)
+    else -> null
+  }
 }
 
 private fun fmt(d: Double): String =

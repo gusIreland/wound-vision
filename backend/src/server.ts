@@ -1,16 +1,23 @@
 import "dotenv/config";
+import { spawn } from "node:child_process";
 import express from "express";
 import cors from "cors";
 import { z } from "zod";
 import {
   createSession,
   getSession,
+  latestSession,
+  publishTranscript,
+  resetSession,
   subscribe,
+  subscribeReset,
+  subscribeTranscript,
   type Session,
 } from "./state.ts";
 import { runAgent } from "./agent.ts";
 import { synthesizeSpeech, OpenAINotConfiguredError } from "./tts.ts";
 import { transcribeAudio } from "./stt.ts";
+import { VIEWER_HTML } from "./viewer.ts";
 
 const app = express();
 app.use(cors());
@@ -36,8 +43,35 @@ function summarize(body: Record<string, unknown>): string {
   return JSON.stringify(out);
 }
 
+app.get("/", (_req, res) => {
+  res.type("html").send(VIEWER_HTML);
+});
+
 app.get("/health", (_req, res) => {
   res.json({ ok: true, time: Date.now() });
+});
+
+app.get("/session/latest", (_req, res) => {
+  const latest = latestSession();
+  if (!latest) return res.status(404).json({ error: "no_sessions" });
+  res.json({
+    sessionId: latest.id,
+    chartNote: latest.chartNote,
+    photoCount: latest.photos.length,
+    updatedAt: latest.updatedAt,
+  });
+});
+
+app.get("/session/:id/photos", (req, res) => {
+  const session = getSession(req.params.id);
+  if (!session) return res.status(404).json({ error: "no_such_session" });
+  res.json({
+    photos: session.photos.map((p) => ({
+      id: p.id,
+      capturedAt: p.capturedAt,
+      dataUri: `data:${p.mediaType};base64,${p.base64}`,
+    })),
+  });
 });
 
 app.post("/session", (req, res) => {
@@ -76,6 +110,7 @@ app.post("/session/:id/transcript", async (req, res) => {
   if (!session) return res.status(404).json({ error: "no_such_session" });
   const body = TranscriptBody.parse(req.body);
   session.transcript.push(body.text);
+  publishTranscript(session, body.text);
   res.json({ ok: true, lines: session.transcript.length });
   if (shouldTriggerAgent(body.text)) {
     runAgent(session).catch((err) => console.error("agent error:", err));
@@ -90,6 +125,7 @@ app.post("/session/:id/audio", async (req, res) => {
   try {
     const text = await transcribeAudio(buf);
     session.transcript.push(text);
+    publishTranscript(session, text);
     res.json({ ok: true, text });
     if (shouldTriggerAgent(text)) {
       runAgent(session).catch((err) => console.error("agent error:", err));
@@ -114,8 +150,35 @@ app.post("/session/:id/escalate", async (req, res) => {
     escalated: true,
     escalationReason: body.reason,
   };
+  // Push immediately so the viewer flips without waiting for the agent.
+  for (const l of session.listeners) l(session.chartNote);
   res.json({ ok: true });
   runAgent(session).catch((err) => console.error("agent error:", err));
+});
+
+const SpecialistBody = z.object({
+  response: z.string().min(1),
+  signed: z.boolean().optional().default(false),
+});
+
+app.post("/session/:id/specialist-response", (req, res) => {
+  const session = getSession(req.params.id);
+  if (!session) return res.status(404).json({ error: "no_such_session" });
+  const body = SpecialistBody.parse(req.body);
+  session.chartNote = {
+    ...session.chartNote,
+    specialistResponse: body.response,
+    signedOff: body.signed,
+  };
+  for (const l of session.listeners) l(session.chartNote);
+  res.json({ ok: true });
+});
+
+app.post("/session/:id/reset", (req, res) => {
+  const session = getSession(req.params.id);
+  if (!session) return res.status(404).json({ error: "no_such_session" });
+  resetSession(session);
+  res.json({ ok: true });
 });
 
 app.post("/session/:id/synthesize", async (req, res) => {
@@ -144,7 +207,7 @@ app.get("/session/:id/next", (req, res) => {
 
   const sentence =
     missing.length === 0
-      ? "You have everything required. Say 'done' to finalize, or 'escalate' if you want a second opinion."
+      ? "You have everything required. Say 'done' to finalize, or 'consult' if you want a second opinion."
       : buildReminderSentence(missing);
   res.json({ missing, sentence });
 });
@@ -174,14 +237,62 @@ app.get("/session/:id/stream", (req, res) => {
     res.write(`data: ${JSON.stringify(note)}\n\n`);
   };
   send(session.chartNote);
+  // Replay recent transcript history on (re)connect so viewers see ongoing narration.
+  const recent = session.transcript.slice(-20);
+  for (const line of recent) {
+    res.write(`event: transcript\ndata: ${JSON.stringify({ text: line, at: session.updatedAt })}\n\n`);
+  }
 
   const unsub = subscribe(session, send);
+  const unsubTranscript = subscribeTranscript(session, (line) => {
+    res.write(`event: transcript\ndata: ${JSON.stringify({ text: line, at: Date.now() })}\n\n`);
+  });
+  const unsubReset = subscribeReset(session, () => {
+    res.write(`event: reset\ndata: ${JSON.stringify({ at: Date.now() })}\n\n`);
+  });
   const keepAlive = setInterval(() => res.write(": ping\n\n"), 15000);
 
   req.on("close", () => {
     clearInterval(keepAlive);
     unsub();
+    unsubReset();
+    unsubTranscript();
   });
+});
+
+// macOS `say` shell-out so recommendations play from the laptop speaker rather
+// than the phone. Requests are serialized so overlapping speaks don't talk over
+// each other, and we await `say` exiting before responding — callers can use the
+// 200 as a "speech finished" signal (e.g., the phone waits before starting STT).
+const SAY_RATE = Number(process.env.SAY_RATE ?? 190);
+const SAY_VOICE = process.env.SAY_VOICE;
+let speakQueue: Promise<void> = Promise.resolve();
+
+function runSay(text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const args: string[] = [];
+    if (SAY_VOICE) args.push("-v", SAY_VOICE);
+    args.push("-r", String(SAY_RATE));
+    args.push("--", text);
+    const child = spawn("say", args, { stdio: "ignore" });
+    child.on("error", reject);
+    child.on("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error(`say exited ${code}`)),
+    );
+  });
+}
+
+app.post("/speak", async (req, res) => {
+  const body = z.object({ text: z.string().min(1) }).parse(req.body);
+  const next = speakQueue.catch(() => {}).then(() => runSay(body.text));
+  speakQueue = next.catch(() => {});
+  try {
+    await next;
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("say failed:", err);
+    res.status(500).json({ error: "say_failed" });
+  }
 });
 
 app.post("/tts", async (req, res) => {
@@ -208,7 +319,7 @@ function shouldTriggerAgent(text: string): boolean {
     "stage",
     "done",
     "next",
-    "escalate",
+    "consult",
     "wound bed",
     "exudate",
     "periwound",

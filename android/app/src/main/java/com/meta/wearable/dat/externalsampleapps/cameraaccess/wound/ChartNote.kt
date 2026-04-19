@@ -50,6 +50,11 @@ data class ChartNote(
     val escalated: Boolean = false,
     val escalationReason: String? = null,
     val summary: String? = null,
+    val specialistResponse: String? = null,
+    val signedOff: Boolean = false,
+    // Stage-appropriate cleaning/dressing recommendations from the agent.
+    // 3-5 short imperative bullets, ordered clean → treat → dress.
+    val cleaningPlan: List<String> = emptyList(),
 ) {
   companion object {
     fun fromJson(obj: JSONObject): ChartNote {
@@ -57,6 +62,7 @@ data class ChartNote(
       val bed = obj.optJSONObject("woundBed") ?: JSONObject()
       val ex = obj.optJSONObject("exudate") ?: JSONObject()
       val notes = obj.optJSONArray("narrativeNotes") ?: JSONArray()
+      val plan = obj.optJSONArray("cleaningPlan") ?: JSONArray()
       return ChartNote(
           location = obj.optStringOrNull("location"),
           stage = WoundStage.fromCode(obj.optStringOrNull("stage")),
@@ -83,6 +89,9 @@ data class ChartNote(
           escalated = obj.optBoolean("escalated", false),
           escalationReason = obj.optStringOrNull("escalationReason"),
           summary = obj.optStringOrNull("summary"),
+          specialistResponse = obj.optStringOrNull("specialistResponse"),
+          signedOff = obj.optBoolean("signedOff", false),
+          cleaningPlan = (0 until plan.length()).map { plan.getString(it) },
       )
     }
   }
